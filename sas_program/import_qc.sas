@@ -1,127 +1,172 @@
 /*=============================================================
-Program: import_qc.sas 
-Project: CDISC Pilot 01 Alzheimer
-Purpose: Import SDTM XPT files and perform SDTM QC checks
-Input: raw_data DM.xpt VS.xpt LB.xpt AE.xpt CM.xpt
-Output: raw.DM raw.VS raw.LB raw.AE raw.CM raw.all_qc
+Program : import_qc.sas
+Purpose : Read SDTM XPT files into WORK and run single/cross-domain QC
+Input   : raw_data/dm.xpt vs.xpt ae.xpt lb.xpt
+Output  : output/QC_Query_Report.rtf
+Note    : Work datasets are used only inside this program/session.
+          ADaM is created independently by adam.sas from the XPT files.
 =============================================================*/
+options nodate nonumber nocenter ls=120 ps=60;
 
-options nodate nonumber nocenter;
-/* E盘项目路径 */
-libname raw "E:\CDISC_Pilot_Project_SAS\raw_data";
+/* project_root is defined by run_all.sas */
 
-libname xp_dm xport "E:\CDISC_Pilot_Project_SAS\raw_data\DM.xpt";
-proc copy in=xp_dm out=raw; 
+%let raw_dir      = &project_root.\raw_data;
+%let output_dir   = &project_root.\output;
+
+libname raw "&raw_dir";
+libname out "&output_dir";
+
+/* ---------- 1. Read XPT files into WORK ---------- */
+libname dm_xpt xport "&raw_dir.\dm.xpt";
+data work.dm;
+    set dm_xpt.dm;
+    USUBJID = strip(USUBJID);
+run;
+libname dm_xpt clear;
+
+libname vs_xpt xport "&raw_dir.\vs.xpt";
+data work.vs;
+    set vs_xpt.vs;
+    USUBJID = strip(USUBJID);
+run;
+libname vs_xpt clear;
+
+libname ae_xpt xport "&raw_dir.\ae.xpt";
+data work.ae;
+    set ae_xpt.ae;
+    USUBJID = strip(USUBJID);
+run;
+libname ae_xpt clear;
+
+libname lb_xpt xport "&raw_dir.\lb.xpt";
+data work.lb;
+    set lb_xpt.lb;
+    USUBJID = strip(USUBJID);
+run;
+libname lb_xpt clear;
+
+/* ---------- 2. Single-domain checks ---------- */
+
+/* 2.1 DM: duplicate USUBJID */
+proc sort data=work.dm out=work.dm_sorted;
+    by USUBJID;
 run;
 
-libname xp_vs xport "E:\CDISC_Pilot_Project_SAS\raw_data\VS.xpt";
-proc copy in=xp_vs out=raw; 
+data work.qc_dup_usubjid;
+    set work.dm_sorted;
+    by USUBJID;
+    if first.USUBJID and last.USUBJID then delete;
 run;
 
-libname xp_lb xport "E:\CDISC_Pilot_Project_SAS\raw_data\LB.xpt";
-proc copy in=xp_lb out=raw; 
+/* 2.2 VS: impossible height/weight or systolic blood pressure */
+data work.qc_vs_invalid;
+    set work.vs;
+    where (VSTESTCD in ("HEIGHT", "WEIGHT") and VSSTRESN <= 0)
+       or (VSTESTCD = "SYSBP" and (VSSTRESN > 300 or VSSTRESN < 20));
 run;
 
-libname xp_ae xport "E:\CDISC_Pilot_Project_SAS\raw_data\AE.xpt";
-proc copy in=xp_ae out=raw; 
+/* 2.3 AE: preferred term missing */
+data work.qc_ae_missing;
+    set work.ae;
+    where missing(AEDECOD);
 run;
 
-libname xp_cm xport "E:\CDISC_Pilot_Project_SAS\raw_data\CM.xpt";
-proc copy in=xp_cm out=raw; 
+/* 2.4 LB: test exists but numeric result is missing */
+data work.qc_lb_missing;
+    set work.lb;
+    where missing(LBSTRESN) and not missing(LBTEST);
 run;
 
-/* 清理xport逻辑库 */
-libname xp_dm clear; libname xp_vs clear; libname xp_lb clear;
-libname xp_ae clear; libname xp_cm clear;
-
-/* 查看所有导入数据集的变量、标签、长度 */
-proc contents data=raw._all_ varnum;
+/* ---------- 3. Cross-domain checks: orphan subjects ---------- */
+proc sort data=work.dm(keep=USUBJID) out=work.dm_usubjid nodupkey;
+    by USUBJID;
 run;
 
-/* 核查DM：重复USUBJID，找出重复受试者，生成query清单 */
-proc sql;
-    create table raw.qc_dup_usubjid as
-        select USUBJID, count(*) as cnt
-        from raw.DM
-        group by USUBJID
-        having count(*) >1;
-quit;
-
-/* VS异常值核查：血压/身高体重逻辑异常，生成QC query */
-data raw.qc_vs_invalid;
-    set raw.VS;
-    where 
-        (VSTESTCD="HEIGHT" and VSSTRESN <=0) 
-        or (VSTESTCD="WEIGHT" and VSSTRESN <=0);
+proc sort data=work.vs(keep=USUBJID) out=work.vs_usubjid nodupkey;
+    by USUBJID;
 run;
 
-data raw.qc_ae_missing;
-    set raw.AE;
-    where AEDECOD = "";
+data work.qc_vs_not_in_dm;
+    merge work.vs_usubjid(in=ina)
+          work.dm_usubjid(in=indm);
+    by USUBJID;
+    if ina and not indm;
+    DOMAIN = "VS";
+    keep USUBJID DOMAIN;
 run;
 
-data raw.qc_lb_missing;
-    set raw.LB;
-    where LBSTRESN = . and LBTEST ne "";
+proc sort data=work.ae(keep=USUBJID) out=work.ae_usubjid nodupkey;
+    by USUBJID;
 run;
 
-data raw.all_qc;
-    length DOMAIN $20 USUBJID $40 QCTEXT $200;
-    set 
-        raw.qc_dup_usubjid (in=a)
-        raw.qc_vs_invalid (in=b)
-        raw.qc_ae_missing (in=c)
-        raw.qc_lb_missing (in=d);
-    if a then do; DOMAIN="DM"; QCTEXT="受试者USUBJID重复"; end;
-    if b then do; DOMAIN="VS"; QCTEXT="生命体征数值不合理"; end;
-    if c then do; DOMAIN="AE"; QCTEXT="不良事件AEDECOD缺失"; end;
-    if d then do; DOMAIN="LB"; QCTEXT="实验室结果缺失"; end;
+data work.qc_ae_not_in_dm;
+    merge work.ae_usubjid(in=ina)
+          work.dm_usubjid(in=indm);
+    by USUBJID;
+    if ina and not indm;
+    DOMAIN = "AE";
+    keep USUBJID DOMAIN;
 run;
 
-/* 跨域核查：VS中存在，但DM不存在的受试者ID */
-proc sql;
-create table raw.qc_vs_not_in_dm as
-select distinct USUBJID
-from raw.VS
-where USUBJID not in (select USUBJID from raw.DM);
-quit;
-
-/* 跨域核查：AE中存在，但DM不存在的受试者ID */
-proc sql;
-create table raw.qc_ae_not_in_dm as
-select distinct USUBJID
-from raw.AE
-where USUBJID not in (select USUBJID from raw.DM);
-quit;
-
-/* 跨域核查：LB中存在，但DM不存在的受试者ID */
-proc sql;
-create table raw.qc_lb_not_in_dm as
-select distinct USUBJID
-from raw.LB
-where USUBJID not in (select USUBJID from raw.DM);
-quit;
-
-data raw.all_qc;
-    length DOMAIN $20 USUBJID $40 QCTEXT $200;
-    set 
-        raw.qc_dup_usubjid (in=a)
-        raw.qc_vs_invalid (in=b)
-        raw.qc_ae_missing (in=c)
-        raw.qc_lb_missing (in=d)
-        raw.qc_vs_not_in_dm(in=e)
-        raw.qc_ae_not_in_dm(in=f)
-        raw.qc_lb_not_in_dm(in=g);
-    if a then do; DOMAIN="DM"; QCTEXT="受试者USUBJID重复"; end;
-    if b then do; DOMAIN="VS"; QCTEXT="生命体征数值不合理"; end;
-    if c then do; DOMAIN="AE"; QCTEXT="不良事件AEDECOD缺失"; end;
-    if d then do; DOMAIN="LB"; QCTEXT="实验室结果缺失"; end;
-    if e then do; DOMAIN="VS"; QCTEXT="VS受试者ID在DM中不存在(跨域不一致)"; end;
-    if f then do; DOMAIN="AE"; QCTEXT="AE受试者ID在DM中不存在(跨域不一致)"; end;
-    if g then do; DOMAIN="LB"; QCTEXT="LB受试者ID在DM中不存在(跨域不一致)"; end;
+proc sort data=work.lb(keep=USUBJID) out=work.lb_usubjid nodupkey;
+    by USUBJID;
 run;
 
-title "SDTM全部QC Query报告";
-proc print data=raw.all_qc noobs;
+data work.qc_lb_not_in_dm;
+    merge work.lb_usubjid(in=ina)
+          work.dm_usubjid(in=indm);
+    by USUBJID;
+    if ina and not indm;
+    DOMAIN = "LB";
+    keep USUBJID DOMAIN;
 run;
-title; 
+
+/* ---------- 4. Combine all QC findings ---------- */
+data work.all_qc;
+    length DOMAIN $8 USUBJID $40 QCTEXT $200;
+    set work.qc_dup_usubjid(in=in_dup)
+        work.qc_vs_invalid(in=in_vs)
+        work.qc_ae_missing(in=in_ae)
+        work.qc_lb_missing(in=in_lb)
+        work.qc_vs_not_in_dm(in=in_vs_orphan)
+        work.qc_ae_not_in_dm(in=in_ae_orphan)
+        work.qc_lb_not_in_dm(in=in_lb_orphan);
+
+    if in_dup then do;
+        DOMAIN = "DM";
+        QCTEXT = "Duplicate USUBJID in DM";
+    end;
+    if in_vs then do;
+        DOMAIN = "VS";
+        QCTEXT = "Implausible VS result";
+    end;
+    if in_ae then do;
+        DOMAIN = "AE";
+        QCTEXT = "Missing AEDECOD";
+    end;
+    if in_lb then do;
+        DOMAIN = "LB";
+        QCTEXT = "LBTEST exists but LBSTRESN is missing";
+    end;
+    if in_vs_orphan then do;
+        DOMAIN = "VS";
+        QCTEXT = "USUBJID in VS but not in DM";
+    end;
+    if in_ae_orphan then do;
+        DOMAIN = "AE";
+        QCTEXT = "USUBJID in AE but not in DM";
+    end;
+    if in_lb_orphan then do;
+        DOMAIN = "LB";
+        QCTEXT = "USUBJID in LB but not in DM";
+    end;
+run;
+
+/* ---------- 5. Write QC report ---------- */
+ods rtf file="&output_dir.\QC_Query_Report.rtf" style=Journal;
+title "SDTM QC Query Report - CDISC Pilot 01";
+proc print data=work.all_qc noobs label;
+    var DOMAIN USUBJID QCTEXT;
+run;
+title;
+ods rtf close;
