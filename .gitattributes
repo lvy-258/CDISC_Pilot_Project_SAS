@@ -1,0 +1,2 @@
+# Keep the exported QC report out of GitHub language statistics
+output/QC_Query_Report.rtf linguist-generated=true linguist-detectable=false
