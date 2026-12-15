@@ -29,7 +29,9 @@ sas_program/run_all.sas
 
 ```text
 CDISC_Pilot_Project_SAS/
+├── .gitattributes
 ├── .gitignore
+├── LICENSE
 ├── raw_data/                 # 需自行下载的 SDTM XPT（不纳入 Git）
 │   ├── dm.xpt
 │   ├── lb.xpt
@@ -46,7 +48,7 @@ CDISC_Pilot_Project_SAS/
 └── README.md
 ```
 
-仓库只保留主流程脚本、README、`.gitignore` 和 QC 报告样例。`raw_data/*.xpt`、`output/*.sas7bdat`、SAS Log 以及本地历史草稿均由 `.gitignore` 排除，不上传到 GitHub。
+仓库只保留主流程脚本、README、`LICENSE`、`.gitignore`、`.gitattributes` 和 QC 报告样例。`raw_data/*.xpt`、`output/*.sas7bdat`、SAS Log 以及本地历史草稿均由 `.gitignore` 排除，不上传到 GitHub。
 
 ## 3. 输入与输出
 
@@ -157,3 +159,9 @@ all_qc: 883 observations
 ## 8. 开发说明
 
 本项目在 AI 辅助下完成初版代码骨架；本人负责需求定义、SAS 环境运行、Log 与结果核验，以及后续修订。所有人数口径、QC 结果和 Table 1 输出均以实际 SAS 运行结果为准。
+
+## 9. License
+
+本仓库中的 SAS 程序、README 及项目文档采用 MIT License，详见 `LICENSE`。
+
+CDISC Pilot 01 原始数据及 CDISC 相关名称、商标不属于本项目许可范围；`raw_data/*.xpt` 未随仓库分发，请从 CDISC 官方公开项目获取。
